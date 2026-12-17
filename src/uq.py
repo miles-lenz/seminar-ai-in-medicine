@@ -47,3 +47,11 @@ def compute_uq_metrics(ref_emb: np.ndarray, aux_embs: list[np.ndarray] | np.ndar
     eu = tu - au
 
     return {"au": au, "tu": tu, "eu": eu}
+
+
+def get_uncertainty_level(tu: float, tau_low: float = 0.25, tau_high: float = 0.55) -> str:
+    if tu < tau_low:
+        return "low"
+    if tu < tau_high:
+        return "moderate"
+    return "high"
