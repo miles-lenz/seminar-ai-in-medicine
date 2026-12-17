@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+import httpx
 import numpy as np
 from openai import OpenAI
 from sentence_transformers import SentenceTransformer
@@ -13,6 +14,25 @@ def get_client() -> OpenAI:
 @lru_cache(maxsize=1)
 def get_embedding_model() -> SentenceTransformer:
     return SentenceTransformer("all-mpnet-base-v2")
+
+
+def prompt_is_medical(prompt: str, model: str = "tev1:0.8b", threshold: float = 0.5) -> bool:
+    resp = httpx.post(
+        "http://localhost:11434/v1/systemone",
+        json={
+            "model": model,
+            "state": prompt,
+            "questions": {
+                "is_medical": {
+                    "type": "noul",
+                    "instructions": "Is this a clinical, medical, or healthcare-related question?",
+                }
+            },
+        },
+        timeout=90.0,
+    )
+    resp.raise_for_status()
+    return float(resp.json()["answers"]["is_medical"]["noul"]) >= threshold
 
 
 def sample_model(model: str, prompt: str, n_samples: int = 2) -> list:

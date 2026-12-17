@@ -1,4 +1,4 @@
-from .models import embed_texts, sample_ensemble
+from .models import embed_texts, prompt_is_medical, sample_ensemble
 from .uq import compute_uq_metrics
 
 REF_MODEL = "llama3.1:8b"
@@ -6,6 +6,9 @@ AUX_MODELS = ["qwen2.5:7b", "mistral:7b"]
 
 
 def run_cdss(prompt: str) -> dict:
+    if not prompt_is_medical(prompt=prompt):
+        return {"is_medical": False}
+
     responses = sample_ensemble(ref_model=REF_MODEL, aux_models=AUX_MODELS, prompt=prompt)
 
     ref_emb = embed_texts(texts=responses["ref_responses"])
@@ -14,6 +17,7 @@ def run_cdss(prompt: str) -> dict:
     uq_metrics = compute_uq_metrics(ref_emb, aux_embs)
 
     return {
+        "is_medical": True,
         "answer": responses["ref_responses"][0],
         "ref_responses": responses["ref_responses"],
         "aux_responses": responses["aux_responses"],
