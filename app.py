@@ -1,3 +1,4 @@
+import httpx
 import streamlit as st
 from openai import APIError
 
@@ -96,6 +97,11 @@ def render_message(message, index):
     elif message["kind"] == "error":
         with st.chat_message("assistant"):
             st.error(message["content"])
+    elif not message["result"]["is_medical"]:
+        with st.chat_message("assistant"):
+            st.write(
+                "I can only help with medical questions. This appears to be outside of scope."
+            )
     else:
         render_answer_card(message["result"], f"message_{index}")
 
@@ -122,8 +128,9 @@ if prompt := st.chat_input("Ask a medical question..."):
             "This may take 1-2 minutes."
         ):
             result = run_cdss(prompt)
-            result["uncertainty_level"] = get_uncertainty_level(result["tu"])
-    except (APIError, OSError, RuntimeError, ValueError) as error:
+            if result["is_medical"]:
+                result["uncertainty_level"] = get_uncertainty_level(result["tu"])
+    except (APIError, httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
         st.session_state["messages"].append(
             {
                 "role": "assistant",
