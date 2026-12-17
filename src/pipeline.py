@@ -1,5 +1,5 @@
-from models import embed_texts, sample_ensemble
-from uq import compute_uq_metrics
+from .models import embed_texts, sample_ensemble
+from .uq import compute_uq_metrics
 
 REF_MODEL = "llama3.1:8b"
 AUX_MODELS = ["qwen2.5:7b", "mistral:7b"]

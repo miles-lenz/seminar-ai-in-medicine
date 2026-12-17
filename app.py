@@ -1,177 +1,139 @@
 import streamlit as st
+from openai import APIError
 
-MOCK_ANSWER = (
-    "A placebo is an inactive treatment used in research as a comparison. "
-    "It helps researchers distinguish the effect of a treatment from other factors."
-)
-MOCK_RESPONSE = "This is a mock response to your question; no LLM is connected yet."
-MOCK_CASES = {
-    "green": {
-        "label": "Green - low uncertainty",
-        "badge": "Low estimated uncertainty",
-        "color": "green",
-        "metrics": ("0.18", "0.12", "0.09"),
-        "question": "What is a placebo?",
-    },
-    "yellow": {
-        "label": "Yellow - moderate uncertainty",
-        "badge": "Moderate estimated uncertainty",
-        "color": "yellow",
-        "metrics": ("0.52", "0.31", "0.39"),
-        "question": "What is a placebo?",
-    },
-    "red": {
-        "label": "Red - high uncertainty",
-        "badge": "High estimated uncertainty",
-        "color": "red",
-        "metrics": ("0.86", "0.44", "0.71"),
-        "question": "What is a placebo?",
-    },
-    "blue": {
-        "label": "Blue - outside medical scope",
-        "badge": "Outside medical scope",
-        "color": "blue",
-        "metrics": None,
-        "question": "Can you recommend a movie for tonight?",
-    },
+from src.pipeline import REF_MODEL, run_cdss
+from src.uq import get_uncertainty_level
+
+STATUS_PRESENTATION = {
+    "low": ("Low estimated uncertainty", "green"),
+    "moderate": ("Moderate estimated uncertainty", "yellow"),
+    "high": ("High estimated uncertainty", "red"),
 }
 
 if "messages" not in st.session_state:
     st.session_state["messages"] = []
 
 
-def reset_revealed_answers():
-    for key in list(st.session_state.keys()):
-        if key.startswith("answer_revealed_"):
-            st.session_state[key] = False
-
-
-def render_uncertainty_metrics(metrics):
+def render_uncertainty_metrics(result):
     total, aleatoric, epistemic = st.columns(3)
     total.markdown(
-        f"**Total uncertainty:** {metrics[0]}",
+        f"**Total uncertainty:** {result['tu']:.3f}",
         help="A single overall estimate from the uncertainty calculation.",
     )
     aleatoric.markdown(
-        f"**Aleatoric uncertainty:** {metrics[1]}",
+        f"**Aleatoric uncertainty:** {result['au']:.3f}",
         help="Uncertainty caused by ambiguity or noise in the input or data.",
     )
     epistemic.markdown(
-        f"**Epistemic uncertainty:** {metrics[2]}",
+        f"**Epistemic uncertainty:** {result['eu']:.3f}",
         help="Uncertainty from limited model knowledge, often reflected in model disagreement.",
     )
 
 
-def render_assessment_details(case_key):
-    st.caption("Illustrative details only - no models were run.")
-    st.markdown("**Uncertainty method**")
-    st.write(
-        "Placeholder: multiple model responses would be compared to estimate "
-        "total, aleatoric, and epistemic uncertainty."
-    )
-
-    st.markdown("**Models and responses**")
-    if case_key == "red":
-        st.write("Model A and Model B disagreed substantially.")
-        st.caption("Their answer text remains withheld in this case.")
-    else:
-        st.markdown(
-            "**Model A**  \n"
-            "A placebo is an inactive treatment used as a comparison in research."
-        )
-        st.markdown(
-            "**Model B**  \n"
-            "A placebo has no active treatment ingredient and can serve as a control."
-        )
-
-    st.markdown("**Verification**")
+def render_assessment_details(result):
     st.caption(
-        "Not independently verified. Agreement between models does not establish correctness."
+        "Model outputs used to calculate uncertainty; not independently verified."
+    )
+    st.write(
+        "Uncertainty is estimated from sentence embeddings of the sampled model "
+        "responses and their pairwise cosine similarities."
     )
 
+    st.markdown(f"**Reference model: `{REF_MODEL}`**")
+    for index, response in enumerate(result["ref_responses"], start=1):
+        st.markdown(f"Sample {index}")
+        st.write(response)
 
-def render_answer_card(case_key, answer, card_id):
-    case = MOCK_CASES[case_key]
-    revealed_key = f"answer_revealed_{card_id}"
-    answer_revealed = st.session_state.get(revealed_key, False)
+    st.markdown("**Auxiliary models**")
+    for model, responses in result["aux_responses"].items():
+        st.markdown(f"`{model}`")
+        for index, response in enumerate(responses, start=1):
+            st.markdown(f"Sample {index}")
+            st.write(response)
 
-    if case_key == "blue":
-        with st.chat_message("assistant"):
-            st.write(
-                "I can't answer non-medical questions. I can help with medical questions."
-            )
-        return
+
+def render_answer_card(result, card_id):
+    level = result["uncertainty_level"]
+    badge_label, badge_color = STATUS_PRESENTATION[level]
+    answer_acknowledged = st.session_state.get(f"ack_{card_id}", False)
 
     with st.container(border=True):
-        st.badge(case["badge"], color=case["color"])
+        st.badge(badge_label, color=badge_color)
+        render_uncertainty_metrics(result)
 
-        if case["metrics"] is not None:
-            render_uncertainty_metrics(case["metrics"])
-
-        if case_key == "yellow" and not answer_revealed:
+        if level == "low":
+            st.caption("RESPONSE")
+            st.write(result["answer"])
+        elif level == "moderate" and not answer_acknowledged:
             st.write(
                 "This answer may be incomplete or incorrect. For medical decisions, "
                 "confirm with a clinician before relying on it."
             )
             if st.button(
-                "Acknowledge uncertainty and show answer", key=f"ack_{card_id}"
+                "Acknowledge uncertainty and show answer",
+                key=f"ack_{card_id}",
             ):
-                st.session_state[revealed_key] = True
+                st.session_state[f"ack_{card_id}"] = True
                 st.rerun()
-        elif case_key == "red":
+        elif level == "moderate":
+            st.caption("RESPONSE (uncertainty acknowledged)")
+            st.write(result["answer"])
+        else:
             st.markdown("**Answer withheld**")
             st.write(
                 "The model responses were too uncertain to provide an answer. "
                 "Please consult a medical professional for guidance."
             )
-        elif case_key == "green":
-            st.caption("RESPONSE")
-            st.write(answer)
-        elif case_key == "yellow" and answer_revealed:
-            st.caption("RESPONSE (uncertainty acknowledged)")
-            st.write(answer)
 
-    if case_key in ("green", "red") or (case_key == "yellow" and answer_revealed):
-        with st.expander("How was this assessed?"):
-            render_assessment_details(case_key)
+    with st.expander("How was this assessed?"):
+        render_assessment_details(result)
 
 
-def render_chat(selected_case):
-    messages = st.session_state["messages"]
-    if not messages:
+def render_message(message, index):
+    if message["role"] == "user":
         with st.chat_message("user"):
-            st.markdown(MOCK_CASES[selected_case]["question"])
-        render_answer_card(selected_case, MOCK_ANSWER, "preview")
+            st.markdown(message["content"])
+    elif message["kind"] == "error":
+        with st.chat_message("assistant"):
+            st.error(message["content"])
     else:
-        for index, message in enumerate(messages):
-            if message["role"] == "user":
-                with st.chat_message("user"):
-                    st.markdown(message["content"])
-            else:
-                render_answer_card(
-                    selected_case, message["content"], f"message_{index}"
-                )
-
-    if prompt := st.chat_input("Ask a medical question..."):
-        st.session_state["messages"].append({"role": "user", "content": prompt})
-        st.session_state["messages"].append(
-            {"role": "assistant", "content": MOCK_RESPONSE}
-        )
-        st.rerun()
+        render_answer_card(message["result"], f"message_{index}")
 
 
 st.title("Medical Q&A")
-st.caption("Prototype - sample responses and scores.")
+st.caption("Ask a question to get a model response and uncertainty estimates.")
 
-selected_case = st.sidebar.selectbox(
-    "Preview case",
-    options=list(MOCK_CASES),
-    format_func=lambda case_key: MOCK_CASES[case_key]["label"],
-    key="mock_case",
-    on_change=reset_revealed_answers,
-)
-st.sidebar.caption(
-    "The selected outcome applies to all cards. No model is called."
-)
+messages = st.session_state["messages"]
+if not messages:
+    st.info("Enter a question below to run the model ensemble.")
+else:
+    for index, message in enumerate(messages):
+        render_message(message, index)
 
-render_chat(selected_case)
+if prompt := st.chat_input("Ask a medical question..."):
+    st.session_state["messages"].append({"role": "user", "content": prompt})
+
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    try:
+        with st.chat_message("assistant"), st.spinner(
+            "Running the model ensemble and estimating uncertainty. "
+            "This may take 1-2 minutes."
+        ):
+            result = run_cdss(prompt)
+            result["uncertainty_level"] = get_uncertainty_level(result["tu"])
+    except (APIError, OSError, RuntimeError, ValueError) as error:
+        st.session_state["messages"].append(
+            {
+                "role": "assistant",
+                "kind": "error",
+                "content": f"Could not complete the analysis: {error}",
+            }
+        )
+    else:
+        st.session_state["messages"].append(
+            {"role": "assistant", "kind": "result", "result": result}
+        )
+
+    st.rerun()
